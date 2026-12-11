@@ -28,6 +28,11 @@ body {
   width: 100%;
   height: 100%;
   background: #141218;
+  outline: none;
+}
+
+#unity-canvas:focus {
+  outline: none;
 }
 
 #unity-loading-bar {

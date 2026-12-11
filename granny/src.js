@@ -49,6 +49,15 @@
   var loadingStatus = document.querySelector("#unity-loading-status");
   var warningBanner = document.querySelector("#unity-warning");
 
+  if (canvas) {
+    canvas.setAttribute("tabindex", "0");
+    var focusCanvas = function () {
+      try { canvas.focus({ preventScroll: true }); } catch (e) { try { canvas.focus(); } catch (e2) {} }
+    };
+    canvas.addEventListener("pointerdown", focusCanvas, { passive: true });
+    canvas.addEventListener("touchstart", focusCanvas, { passive: true });
+  }
+
   function setProgress(pct, label) {
     var clamped = Math.max(0, Math.min(100, pct));
     if (progressBarFull) {
@@ -93,9 +102,83 @@
 
   loadingBar.style.display = "flex";
 
+  var CACHE_DB = "granny-build-cache-v2";
+  var CACHE_STORE = "assets";
+  var CACHE_KEY = "c0568564-8ff75157";
+
+  function openAssetDB() {
+    return new Promise(function (resolve) {
+      var idb = window.indexedDB;
+      if (!idb) { resolve(null); return; }
+      var settled = false;
+      var timer = setTimeout(function () {
+        if (!settled) { settled = true; resolve(null); }
+      }, 1200);
+      try {
+        var req = idb.open(CACHE_DB, 1);
+        req.onupgradeneeded = function (e) {
+          var db = e.target.result;
+          if (!db.objectStoreNames.contains(CACHE_STORE)) {
+            db.createObjectStore(CACHE_STORE);
+          }
+        };
+        req.onsuccess = function (e) {
+          clearTimeout(timer);
+          if (!settled) { settled = true; resolve(e.target.result); }
+        };
+        req.onerror = function () {
+          clearTimeout(timer);
+          if (!settled) { settled = true; resolve(null); }
+        };
+      } catch (err) {
+        clearTimeout(timer);
+        if (!settled) { settled = true; resolve(null); }
+      }
+    });
+  }
+
+  function readCachedAssets() {
+    return openAssetDB().then(function (db) {
+      if (!db) { return null; }
+      return new Promise(function (resolve) {
+        try {
+          var tx = db.transaction(CACHE_STORE, "readonly");
+          var req = tx.objectStore(CACHE_STORE).get(CACHE_KEY);
+          req.onsuccess = function () {
+            var val = req.result;
+            db.close();
+            if (val && val.data instanceof ArrayBuffer && val.wasm instanceof ArrayBuffer) {
+              resolve(val);
+            } else {
+              resolve(null);
+            }
+          };
+          req.onerror = function () { db.close(); resolve(null); };
+        } catch (err) {
+          try { db.close(); } catch (e) {}
+          resolve(null);
+        }
+      });
+    });
+  }
+
+  function writeCachedAssets(dataBuf, wasmBuf) {
+    openAssetDB().then(function (db) {
+      if (!db) { return; }
+      try {
+        var tx = db.transaction(CACHE_STORE, "readwrite");
+        tx.objectStore(CACHE_STORE).put({ data: dataBuf, wasm: wasmBuf }, CACHE_KEY);
+        tx.oncomplete = function () { db.close(); };
+        tx.onerror = function () { db.close(); };
+      } catch (err) {
+        try { db.close(); } catch (e) {}
+      }
+    });
+  }
+
   function fetchWithRetry(url, onProgress, retries) {
     retries = typeof retries === "number" ? retries : 3;
-    return fetch(url).then(function (resp) {
+    return fetch(url, { cache: "force-cache" }).then(function (resp) {
       if (!resp.ok) {
         throw new Error("Failed to fetch " + url + " (" + resp.status + ")");
       }
@@ -118,6 +201,7 @@
               merged.set(chunks[i], offset);
               offset += chunks[i].length;
             }
+            chunks = null;
             return merged.buffer;
           }
           chunks.push(result.value);
@@ -164,22 +248,35 @@
       for (var j = 0; j < buffers.length; j++) {
         combined.set(new Uint8Array(buffers[j]), offset);
         offset += buffers[j].byteLength;
+        buffers[j] = null;
       }
       return combined.buffer;
     });
   }
 
+  function gunzipBuffer(gzBuffer) {
+    if (typeof DecompressionStream !== "function") {
+      return Promise.reject(new Error("Your browser is too old to decompress game assets (missing DecompressionStream)."));
+    }
+    var stream = new Blob([gzBuffer]).stream().pipeThrough(new DecompressionStream("gzip"));
+    return new Response(stream).arrayBuffer();
+  }
+
   var buildUrl = "Build";
   var loaderUrl = buildUrl + "/Granny.loader.js";
-  var dataParts = [buildUrl + "/Granny_part1.data", buildUrl + "/Granny_part2.data"];
-  var wasmParts = [buildUrl + "/Granny_part1.wasm", buildUrl + "/Granny_part2.wasm"];
-  var TOTAL_EXPECTED = 71753666;
+  var dataParts = [
+    buildUrl + "/Granny_data_part1.bin",
+    buildUrl + "/Granny_data_part2.bin",
+    buildUrl + "/Granny_data_part3.bin"
+  ];
+  var wasmParts = [buildUrl + "/Granny_wasm.bin"];
+  var TOTAL_EXPECTED_GZ = 38983449;
   var dataLoadedBytes = 0;
   var wasmLoadedBytes = 0;
 
   function updateDownloadProgress() {
     var total = dataLoadedBytes + wasmLoadedBytes;
-    var pct = Math.min(70, (total / TOTAL_EXPECTED) * 70);
+    var pct = Math.min(68, (total / TOTAL_EXPECTED_GZ) * 68);
     setProgress(pct, "Loading Granny... " + Math.round(pct) + "%");
   }
 
@@ -193,13 +290,38 @@
     });
   }
 
-  Promise.all([
-    mergeParts(dataParts, function (rec) { dataLoadedBytes = rec; updateDownloadProgress(); }),
-    mergeParts(wasmParts, function (rec) { wasmLoadedBytes = rec; updateDownloadProgress(); }),
-    loadLoaderScript()
-  ]).then(function (results) {
-    var dataBlobUrl = URL.createObjectURL(new Blob([results[0]], { type: "application/octet-stream" }));
-    var wasmBlobUrl = URL.createObjectURL(new Blob([results[1]], { type: "application/wasm" }));
+  function fetchAndDecompressAssets() {
+    return Promise.all([
+      mergeParts(dataParts, function (rec) { dataLoadedBytes = rec; updateDownloadProgress(); }),
+      mergeParts(wasmParts, function (rec) { wasmLoadedBytes = rec; updateDownloadProgress(); })
+    ]).then(function (gzResults) {
+      setProgress(69, "Preparing game files...");
+      return Promise.all([
+        gunzipBuffer(gzResults[0]),
+        gunzipBuffer(gzResults[1])
+      ]);
+    }).then(function (rawResults) {
+      writeCachedAssets(rawResults[0], rawResults[1]);
+      return { data: rawResults[0], wasm: rawResults[1] };
+    });
+  }
+
+  function getAssets() {
+    return readCachedAssets().then(function (cached) {
+      if (cached) {
+        setProgress(69, "Loading cached Granny...");
+        return cached;
+      }
+      return fetchAndDecompressAssets();
+    });
+  }
+
+  Promise.all([getAssets(), loadLoaderScript()]).then(function (results) {
+    var assets = results[0];
+    var dataBlobUrl = URL.createObjectURL(new Blob([assets.data], { type: "application/octet-stream" }));
+    var wasmBlobUrl = URL.createObjectURL(new Blob([assets.wasm], { type: "application/wasm" }));
+    assets.data = null;
+    assets.wasm = null;
 
     var config = {
       dataUrl: dataBlobUrl,
@@ -221,7 +343,12 @@
       loadingBar.style.display = "none";
       URL.revokeObjectURL(dataBlobUrl);
       URL.revokeObjectURL(wasmBlobUrl);
+      if (canvas) {
+        try { canvas.focus({ preventScroll: true }); } catch (e) {}
+      }
     }).catch(function (message) {
+      URL.revokeObjectURL(dataBlobUrl);
+      URL.revokeObjectURL(wasmBlobUrl);
       if (String(message).indexOf("caches") === -1) {
         unityShowBanner(String(message), "error");
         if (loadingStatus) {

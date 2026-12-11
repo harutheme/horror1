@@ -24,19 +24,19 @@ fetch_file "Build/Granny.data" "$BASE/Build/Granny.data" &
 fetch_file "Build/Granny.wasm" "$BASE/Build/Granny.wasm" &
 wait
 
-# Split into <20 MiB chunks for Cloudflare Pages 25 MiB per-file limit
-split -b 19922944 -d "$DIR/Build/Granny.data" "$DIR/Build/Granny_part"
-mv "$DIR/Build/Granny_part00" "$DIR/Build/Granny_part1.data"
-mv "$DIR/Build/Granny_part01" "$DIR/Build/Granny_part2.data"
-rm -f "$DIR/Build/Granny.data"
+# Compress and split into <= 10 MiB .bin chunks for Cloudflare Pages & GitHub Pages
+gzip -9 -n -c "$DIR/Build/Granny.wasm" > "$DIR/Build/Granny_wasm.bin"
+gzip -9 -n -c "$DIR/Build/Granny.data" > "$DIR/Build/Granny_data.gz"
+rm -f "$DIR/Build/Granny.data" "$DIR/Build/Granny.wasm" "$DIR/Build/Granny_data_part"*.bin
 
-split -b 19922944 -d "$DIR/Build/Granny.wasm" "$DIR/Build/Granny_wasm_part"
-mv "$DIR/Build/Granny_wasm_part00" "$DIR/Build/Granny_part1.wasm"
-mv "$DIR/Build/Granny_wasm_part01" "$DIR/Build/Granny_part2.wasm"
-rm -f "$DIR/Build/Granny.wasm"
+split -b 10485760 -d "$DIR/Build/Granny_data.gz" "$DIR/Build/Granny_data_part"
+mv "$DIR/Build/Granny_data_part00" "$DIR/Build/Granny_data_part1.bin"
+mv "$DIR/Build/Granny_data_part01" "$DIR/Build/Granny_data_part2.bin"
+mv "$DIR/Build/Granny_data_part02" "$DIR/Build/Granny_data_part3.bin"
+rm -f "$DIR/Build/Granny_data.gz"
 
-DATA_BYTES=$(cat "$DIR/Build/Granny_part1.data" "$DIR/Build/Granny_part2.data" | wc -c | tr -d ' ')
-WASM_BYTES=$(cat "$DIR/Build/Granny_part1.wasm" "$DIR/Build/Granny_part2.wasm" | wc -c | tr -d ' ')
+DATA_BYTES=$(cat "$DIR/Build/Granny_data_part1.bin" "$DIR/Build/Granny_data_part2.bin" "$DIR/Build/Granny_data_part3.bin" | gzip -dc | wc -c | tr -d ' ')
+WASM_BYTES=$(gzip -dc "$DIR/Build/Granny_wasm.bin" | wc -c | tr -d ' ')
 echo "Verified Granny data bytes: $DATA_BYTES (expected 37294730)"
 echo "Verified Granny wasm bytes: $WASM_BYTES (expected 34458936)"
 if [ "$DATA_BYTES" != "37294730" ] || [ "$WASM_BYTES" != "34458936" ]; then

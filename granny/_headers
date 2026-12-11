@@ -1,6 +1,6 @@
 /*
   Access-Control-Allow-Origin: *
-  X-Frame-Options: ALLOWALL
+  Content-Security-Policy: frame-ancestors *
   X-Robots-Tag: noindex, nofollow, noarchive, nosnippet, noimageindex
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin
@@ -8,9 +8,11 @@
 /Build/*
   Cache-Control: public, max-age=31536000, immutable
 
-/Build/*.wasm
-  Content-Type: application/wasm
-  Cache-Control: public, max-age=31536000, immutable
+/Build/*.bin
+  Content-Type: application/octet-stream
+
+/Build/*.js
+  Content-Type: application/javascript; charset=utf-8
 
 /StreamingAssets/*
   Cache-Control: public, max-age=31536000, immutable
